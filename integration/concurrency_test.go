@@ -192,12 +192,13 @@ func TestStartTimeIsCheckedAfterLocks(t *testing.T) {
 	}
 	w.counts(1, 1)
 }
+
 func TestTwoCustomersRaceForLastEVSlot(t *testing.T) {
 	w := openWorkshop(t)
 	start := monday(10, 30)
 	cases := []struct {
 		token, customer, key string
-		booking             scheduler.Booking
+		booking              scheduler.Booking
 	}{
 		{alex, "alex", "alex-last-slot", ev("alex-ev", start)},
 		{sam, "sam", "sam-last-slot", ev("sam-ev", start)},
@@ -208,26 +209,13 @@ func TestTwoCustomersRaceForLastEVSlot(t *testing.T) {
 
 	results := w.race(w.book(cases[0].token, cases[0].key, cases[0].booking),
 		w.book(cases[1].token, cases[1].key, cases[1].booking))
-	var winner scheduler.Appointment
-	winnerIndex, loserIndex := -1, -1
-	for i, result := range results {
-		switch result.status {
-		case http.StatusCreated:
-			if winnerIndex != -1 {
-				t.Fatalf("both requests won: %+v", results)
-			}
-			winner = result.appointment(t, http.StatusCreated)
-			winnerIndex = i
-		case http.StatusConflict:
-			result.problem(t, http.StatusConflict, "slot_unavailable")
-			loserIndex = i
-		default:
-			result.expect(t, http.StatusCreated)
-		}
+	winnerIndex := 0
+	if results[1].status == 201 {
+		winnerIndex = 1
 	}
-	if winnerIndex == -1 || loserIndex == -1 {
-		t.Fatalf("want exactly one winner and one loser: %+v", results)
-	}
+	loserIndex := 1 - winnerIndex
+	winner := results[winnerIndex].appointment(t, 201)
+	results[loserIndex].problem(t, 409, "slot_unavailable")
 	want := scheduler.Appointment{
 		ID: winner.ID, CustomerID: cases[winnerIndex].customer, VehicleID: cases[winnerIndex].booking.VehicleID,
 		DealershipID: "riverside", ServiceID: "ev-check", TechnicianID: "riverside-jay", BayID: "riverside-2",
