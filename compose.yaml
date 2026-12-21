@@ -1,0 +1,52 @@
+services:
+  api:
+    build: .
+    command: ["-demo", "-listen=:8080", "-mailpit=mailpit:1025"]
+    environment:
+      DATABASE_URL: postgres://scheduler@/scheduler?host=/run/postgresql&sslmode=disable
+    volumes:
+      - db_socket:/run/postgresql:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    stop_grace_period: 25s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  db:
+    image: postgres:17-alpine
+    # The API gets only the local socket. No container network can reach this passwordless demo DB.
+    network_mode: none
+    environment:
+      POSTGRES_USER: scheduler
+      POSTGRES_DB: scheduler
+      POSTGRES_HOST_AUTH_METHOD: trust
+    command: ["postgres", "-c", "log_error_verbosity=terse", "-c", "log_min_error_statement=panic"]
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - db_socket:/run/postgresql
+      - ./db/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+      - ./db/002_demo.sql:/docker-entrypoint-initdb.d/002_demo.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "scheduler", "-d", "scheduler"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true"
+      MP_SMTP_DISABLE_RDNS: "true"
+      MP_QUIET: "true"
+    ports:
+      - "127.0.0.1:8025:8025"
+
+volumes:
+  db_data:
+  db_socket:
