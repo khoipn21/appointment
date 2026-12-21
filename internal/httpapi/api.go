@@ -104,7 +104,7 @@ func (a api) appointments(w http.ResponseWriter, r *http.Request, customer strin
 		list(w, items, err)
 	case http.MethodPost:
 		key := single(r.Header, "Idempotency-Key")
-		if !idempotencyKey.MatchString(key) {
+		if !scheduler.ValidIdempotencyKey(key) {
 			problem{400, "invalid_idempotency_key", "Supply one Idempotency-Key of 1–128 visible ASCII characters without spaces."}.write(w)
 			return
 		}

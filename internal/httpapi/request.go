@@ -21,9 +21,9 @@ import (
 const maxBody = 16 << 10
 
 var (
-	bearer         = regexp.MustCompile(`^(?i:Bearer) +([a-zA-Z0-9._~+/-]+=*)$`)
-	idempotencyKey = regexp.MustCompile(`^[!-~]{1,128}$`)
-	appointmentID  = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	bearer        = regexp.MustCompile(`^(?i:Bearer) +([a-zA-Z0-9._~+/-]+=*)$`)
+	appointmentID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
 	// time.Parse alone normalizes some invalid offsets and truncates long fractions.
 	startFormat    = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:00(\.0+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
 	invalidJSON    = &problem{400, "invalid_json", "Send one JSON object with only the expected string fields, each specified once."}
@@ -60,10 +60,10 @@ func validID(id string) bool {
 func availabilityQuery(raw string) (scheduler.Query, *problem) {
 	var q scheduler.Query
 	values, err := url.ParseQuery(raw)
-	fields := map[string]*string{"vehicle_id": &q.VehicleID, "dealership_id": &q.DealershipID, "service_id": &q.ServiceID, "date": &q.Date}
 	if err != nil {
 		return q, &problem{400, "invalid_query", "Invalid URL query encoding."}
 	}
+	fields := map[string]*string{"vehicle_id": &q.VehicleID, "dealership_id": &q.DealershipID, "service_id": &q.ServiceID, "date": &q.Date}
 	for name, vals := range values {
 		dst := fields[name]
 		if dst == nil || len(vals) != 1 {
@@ -132,7 +132,8 @@ func decodeFields(body []byte, fields map[string]*string) bool {
 	for dec.More() {
 		key, err := dec.Token()
 		name, ok := key.(string)
-		if err != nil || !ok || fields[name] == nil {
+		dst := fields[name]
+		if err != nil || !ok || dst == nil {
 			return false
 		}
 		tok, err := dec.Token()
@@ -140,7 +141,7 @@ func decodeFields(body []byte, fields map[string]*string) bool {
 		if err != nil || !ok {
 			return false
 		}
-		*fields[name] = text
+		*dst = text
 		delete(fields, name)
 	}
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {

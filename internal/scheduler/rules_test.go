@@ -58,11 +58,11 @@ func TestChangeRequiresCurrentVersionAndFutureConfirmedStart(t *testing.T) {
 }
 
 func TestIdempotencyKeyBoundaries(t *testing.T) {
-	if !validKey("!") || !validKey(strings.Repeat("~", 128)) {
+	if !ValidIdempotencyKey("!") || !ValidIdempotencyKey(strings.Repeat("~", 128)) {
 		t.Fatal("rejected a valid key at the length or character boundary")
 	}
 	for _, key := range []string{"", "a b", "a\tb", "a\x7f", "café", strings.Repeat("x", 129)} {
-		if validKey(key) {
+		if ValidIdempotencyKey(key) {
 			t.Errorf("accepted key %q", key)
 		}
 	}

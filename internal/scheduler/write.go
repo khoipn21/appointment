@@ -42,7 +42,8 @@ func (s *Store) write(ctx context.Context, customerID string, change func(pgx.Tx
 	return a, kind == "", nil
 }
 
-func validKey(key string) bool {
+// ValidIdempotencyKey accepts 1–128 visible ASCII characters without spaces.
+func ValidIdempotencyKey(key string) bool {
 	if len(key) == 0 || len(key) > 128 {
 		return false
 	}
@@ -62,7 +63,7 @@ func (b Booking) matches(a *Appointment, original time.Time) bool {
 // Book returns the current representation and whether this was a replay of
 // the original intent, even if it has since been moved, cancelled or started.
 func (s *Store) Book(ctx context.Context, customerID, key string, b Booking) (Appointment, bool, error) {
-	if !validKey(key) || b.VehicleID == "" || b.DealershipID == "" || b.ServiceID == "" {
+	if !ValidIdempotencyKey(key) || b.VehicleID == "" || b.DealershipID == "" || b.ServiceID == "" {
 		return Appointment{}, false, ErrInvalid
 	}
 	return s.write(ctx, customerID, func(tx pgx.Tx) (Appointment, string, error) {
