@@ -21,3 +21,4 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: make verify
+      - run: sh scripts/check-mail.sh
