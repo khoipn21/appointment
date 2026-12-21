@@ -1,0 +1,740 @@
+openapi: 3.1.0
+info:
+  title: Workshop appointments
+  version: 1.0.0
+  description: |
+    **Test Request** sends real requests to this server. The reference starts as `demo-alex`.
+    Use only the fictional demo identities. Changes persist; notification emails go to local Mailpit.
+
+    1. **Find a time.** Check availability for Alex's `alex-ev` at `riverside` on `{{.}}`.
+       The example books a 90-minute `ev-check` at **08:30 UTC**. If it's taken, copy another `starts_at` from the results and use a fresh key.
+    2. **Book and retry.** Send the POST twice with the same body and `Idempotency-Key`.
+       Expect `201` then `200` with the same appointment ID. Save the real `id` and `ETag`.
+    3. **Try a conflict.** Before moving the appointment, use `demo-sam` with `sam-ev` at the same time.
+       Only one technician and one bay can do this check, so the second booking returns `409`.
+    4. **Switch back to Alex.** Paste the returned ID into the path. PATCH with `If-Match: "1"`,
+       then DELETE with the new ETag, normally `"2"`. Keep the double quotes. A stale tag returns `412`.
+
+    All GET routes also accept HEAD. Lists return `[]` when empty. Responses include `X-Request-ID`
+    for log correlation and use `Cache-Control: no-store` except for successful public catalogue reads.
+    Unsupported methods on API and health routes return `405` (`method_not_allowed`) with `Allow`.
+servers:
+  - url: /
+    description: Same origin as the reference
+security:
+  - customer: []
+tags:
+  - name: Catalogue
+    description: Public dealership and service lists. Revalidate cached lists with their ETags.
+  - name: Availability
+    description: Choose an owned vehicle and search for uninterrupted workshop time.
+  - name: Appointments
+    description: |
+      Each confirmed appointment reserves a vehicle, a qualified technician and a capable bay
+      for the whole interval. Another job can start exactly when this one ends.
+      Each committed change queues a notice. Email delivery is not required for confirmation.
+  - name: Health
+    description: Public probes for the HTTP process and its database connection.
+paths:
+  /v1/dealerships:
+    get:
+      tags: [Catalogue]
+      operationId: listDealerships
+      summary: List dealerships and local time zones
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: Dealerships ordered by ID. Use the dealership's time zone to choose a search date.
+          headers:
+            ETag: { $ref: '#/components/headers/CatalogueTag' }
+            Cache-Control: { $ref: '#/components/headers/CatalogueCache' }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Dealership' }
+              example:
+                - { id: harbour, name: Harbour Auto, time_zone: Europe/Paris }
+                - { id: riverside, name: Riverside Motors, time_zone: Europe/London }
+        '304': { $ref: '#/components/responses/NotModified' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/dealerships/{id}/services:
+    get:
+      tags: [Catalogue]
+      operationId: listServices
+      summary: List services at one dealership
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Dealership ID from the public catalogue.
+          schema: { $ref: '#/components/schemas/Identifier' }
+          example: riverside
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: Services ordered by ID. The dealership determines each duration, not the caller.
+          headers:
+            ETag: { $ref: '#/components/headers/CatalogueTag' }
+            Cache-Control: { $ref: '#/components/headers/CatalogueCache' }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Service' }
+              example:
+                - { id: ev-check, name: EV battery and safety check, duration_minutes: 90 }
+                - { id: routine, name: Routine service, duration_minutes: 60 }
+        '304': { $ref: '#/components/responses/NotModified' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/vehicles:
+    get:
+      tags: [Availability]
+      operationId: listVehicles
+      summary: List my vehicles
+      responses:
+        '200':
+          description: Vehicles belonging to the authenticated customer, ordered by ID.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Vehicle' }
+              example:
+                - { id: alex-car, make: Ford, model: Focus, registration: DEMO CAR }
+                - { id: alex-ev, make: Nissan, model: Leaf, registration: DEMO EV1 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/availability:
+    get:
+      tags: [Availability]
+      operationId: findAvailability
+      summary: Find start times for a local day
+      description: |
+        Send exactly these four parameters once each. Search uses the **dealership's calendar**,
+        not the browser's. The response gives future starts on a 15-minute local grid in UTC.
+        The demo shifts run Monday to Friday, 08:00–12:00 and 12:30–17:00 local time.
+        The entire job must fit one shift for each resource. Closures, breaks and existing
+        appointments block time, including bookings of the same vehicle at another dealership.
+
+        This is a snapshot for a **new booking**, not a hold. POST checks again before confirming.
+      parameters:
+        - name: vehicle_id
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Identifier' }
+          example: alex-ev
+        - name: dealership_id
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Identifier' }
+          example: riverside
+        - name: service_id
+          in: query
+          required: true
+          description: A service offered at the chosen dealership.
+          schema: { $ref: '#/components/schemas/Identifier' }
+          example: ev-check
+        - name: date
+          in: query
+          required: true
+          description: Local date, from today through 90 calendar days ahead, inclusive.
+          schema: { type: string, format: date }
+          example: '{{.}}'
+      responses:
+        '200':
+          description: Available intervals in start order. A closed or fully booked day returns an empty array.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Slot' }
+              example:
+                - { starts_at: '{{.}}T08:30:00Z', ends_at: '{{.}}T10:00:00Z' }
+                - { starts_at: '{{.}}T08:45:00Z', ends_at: '{{.}}T10:15:00Z' }
+        '400':
+          description: Invalid query encoding, an unknown parameter or a repeated parameter.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example:
+                status: 400
+                title: Bad Request
+                code: invalid_query
+                detail: Use only vehicle_id, dealership_id, service_id and date, once each.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/InvalidDetails' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/appointments:
+    get:
+      tags: [Appointments]
+      operationId: listAppointments
+      summary: List my appointments
+      responses:
+        '200':
+          description: Includes past and cancelled appointments, ordered by start time then ID.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Appointment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Appointments]
+      operationId: bookAppointment
+      summary: Book an exact start time
+      description: |
+        The server identifies the customer, assigns both resources and calculates the end.
+        It never shifts a request to a nearby time.
+
+        If the response is lost, repeat the **original** body and key. A matching retry returns
+        the current record, even after a move, cancellation or start, without another notice.
+        Different offsets denoting the same instant match. To book again after cancellation,
+        use a new key. A rejected booking does not consume a new key.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: One key per booking intent per customer. Use 1–128 visible ASCII characters without spaces.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[!-~]+$'
+          example: 'alex-ev-{{.}}-0830'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Booking' }
+            example:
+              vehicle_id: alex-ev
+              dealership_id: riverside
+              service_id: ev-check
+              starts_at: '{{.}}T08:30:00Z'
+      responses:
+        '201':
+          description: Confirmed. Save the ID and ETag for subsequent changes.
+          headers:
+            Location:
+              description: Relative path to the created appointment. Only sent on creation.
+              schema: { type: string, format: uri-reference }
+              example: /v1/appointments/74f02cb2-a247-48d7-88bc-7a63cd8194e6
+            ETag: { $ref: '#/components/headers/AppointmentTag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appointment' }
+        '200':
+          $ref: '#/components/responses/CurrentAppointment'
+          description: Replay of the original booking. Returns the latest version, not a second appointment.
+        '400':
+          description: Missing, duplicate or malformed Idempotency-Key, or an invalid JSON object.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                key:
+                  value:
+                    status: 400
+                    title: Bad Request
+                    code: invalid_idempotency_key
+                    detail: Supply one Idempotency-Key of 1–128 visible ASCII characters without spaces.
+                body: { $ref: '#/components/examples/InvalidJSON' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '408': { $ref: '#/components/responses/ReadTimeout' }
+        '409':
+          description: Choose a free interval if capacity is unavailable. Use a fresh key for a different intent.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                capacity: { $ref: '#/components/examples/SlotUnavailable' }
+                key:
+                  value:
+                    status: 409
+                    title: Conflict
+                    code: idempotency_key_reused
+                    detail: This key was used for a different booking request.
+        '413': { $ref: '#/components/responses/BodyTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '422': { $ref: '#/components/responses/InvalidDetails' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/appointments/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Replace the example UUID with an ID from a booking or your appointment list.
+        schema: { type: string, format: uuid }
+        example: 74f02cb2-a247-48d7-88bc-7a63cd8194e6
+    get:
+      tags: [Appointments]
+      operationId: getAppointment
+      summary: Get an appointment and its current ETag
+      responses:
+        '200': { $ref: '#/components/responses/CurrentAppointment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Appointments]
+      operationId: rescheduleAppointment
+      summary: Move a confirmed appointment
+      description: |
+        Only the start can be requested. The move may overlap this appointment's old interval,
+        unlike a new booking. The server rechecks all other reservations and may reassign the
+        technician and bay. A failed move leaves the original reservation intact.
+        Sending the same instant with the current ETag before work starts succeeds without a
+        version change or another notice.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [starts_at]
+              properties:
+                starts_at: { $ref: '#/components/schemas/RequestedStart' }
+            example:
+              starts_at: '{{.}}T09:00:00Z'
+      responses:
+        '200':
+          description: Current reservation. Use the returned ETag for the next change.
+          headers:
+            ETag: { $ref: '#/components/headers/AppointmentTag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appointment' }
+              example:
+                id: 74f02cb2-a247-48d7-88bc-7a63cd8194e6
+                customer_id: alex
+                vehicle_id: alex-ev
+                dealership_id: riverside
+                service_id: ev-check
+                technician_id: riverside-jay
+                bay_id: riverside-2
+                status: confirmed
+                starts_at: '{{.}}T09:00:00Z'
+                ends_at: '{{.}}T10:30:00Z'
+                version: 2
+        '400':
+          description: Malformed or repeated If-Match, or an invalid JSON object.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                tag: { $ref: '#/components/examples/InvalidTag' }
+                body: { $ref: '#/components/examples/InvalidJSON' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '408': { $ref: '#/components/responses/ReadTimeout' }
+        '409':
+          description: No capacity at the requested time, or the appointment has started or was cancelled.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                capacity: { $ref: '#/components/examples/SlotUnavailable' }
+                state: { $ref: '#/components/examples/NotChangeable' }
+        '412': { $ref: '#/components/responses/StaleVersion' }
+        '413': { $ref: '#/components/responses/BodyTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '422': { $ref: '#/components/responses/InvalidDetails' }
+        '428': { $ref: '#/components/responses/TagRequired' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Appointments]
+      operationId: cancelAppointment
+      summary: Cancel a confirmed appointment
+      description: |
+        Send no body. Cancellation frees the vehicle, technician and bay immediately.
+        The record stays in your appointment history. Retrying with the old tag returns
+        `412`; trying to cancel again with the current tag returns `409`.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Cancelled record with its version incremented.
+          headers:
+            ETag: { $ref: '#/components/headers/AppointmentTag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appointment' }
+              example:
+                id: 74f02cb2-a247-48d7-88bc-7a63cd8194e6
+                customer_id: alex
+                vehicle_id: alex-ev
+                dealership_id: riverside
+                service_id: ev-check
+                technician_id: riverside-jay
+                bay_id: riverside-2
+                status: cancelled
+                starts_at: '{{.}}T09:00:00Z'
+                ends_at: '{{.}}T10:30:00Z'
+                version: 3
+        '400':
+          description: Malformed or repeated If-Match, or a request body was sent.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                tag: { $ref: '#/components/examples/InvalidTag' }
+                body:
+                  value:
+                    status: 400
+                    title: Bad Request
+                    code: unexpected_body
+                    detail: Cancellation does not accept a request body.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The appointment has started or was already cancelled.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                state: { $ref: '#/components/examples/NotChangeable' }
+        '412': { $ref: '#/components/responses/StaleVersion' }
+        '428': { $ref: '#/components/responses/TagRequired' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: checkLiveness
+      summary: Check HTTP liveness
+      description: This probe does not contact the database or the mail service.
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/Healthy' }
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: checkReadiness
+      summary: Check database readiness
+      description: Pings PostgreSQL. A mail outage does not prevent booking.
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/Healthy' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    customer:
+      type: http
+      scheme: bearer
+      description: |
+        **Local demo only.** Enter `demo-alex` or `demo-sam` as the token without the Bearer prefix.
+        In an HTTP client send `Authorization: Bearer demo-alex`. The server derives the customer
+        from this header; never send a customer ID in a booking.
+  parameters:
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      description: Pass a previous catalogue ETag, a list of tags or `*`. Weak matches are accepted.
+      schema: { type: string }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: One current strong appointment ETag, including both double quotes. No wildcard, list or weak tag.
+      schema: { $ref: '#/components/schemas/VersionTag' }
+      example: '"1"'
+  headers:
+    CatalogueTag:
+      description: Validator for this list. Send it unchanged in If-None-Match on the next read.
+      schema: { type: string, pattern: '^"[0-9a-f]{64}"$' }
+    CatalogueCache:
+      description: Storage allowed, revalidation required before reuse.
+      schema: { type: string, const: 'public, no-cache' }
+    AppointmentTag:
+      description: The version enclosed in double quotes. Pass the entire value in If-Match.
+      schema: { $ref: '#/components/schemas/VersionTag' }
+  responses:
+    Healthy:
+      description: The requested probe passed.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status: { type: string, const: ok }
+          example: { status: ok }
+    NotModified:
+      description: The catalogue validator matched. Reuse the cached body; this response has none.
+      headers:
+        ETag: { $ref: '#/components/headers/CatalogueTag' }
+        Cache-Control: { $ref: '#/components/headers/CatalogueCache' }
+    CurrentAppointment:
+      description: Latest owned appointment, including any move or cancellation.
+      headers:
+        ETag: { $ref: '#/components/headers/AppointmentTag' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Appointment' }
+    Unauthorized:
+      description: Supply a single valid Authorization header.
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, const: 'Bearer realm="appointments"' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 401
+            title: Unauthorized
+            code: unauthorized
+            detail: Supply a valid bearer token.
+    NotFound:
+      description: Unknown resource, service not offered at this dealership, or another customer's vehicle or appointment.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 404
+            title: Not Found
+            code: not_found
+            detail: Resource not found.
+    ReadTimeout:
+      description: The request body was not received in time.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 408
+            title: Request Timeout
+            code: request_timeout
+            detail: Request body read timed out.
+    StaleVersion:
+      description: Fetch the current record and review the intervening change before retrying with its ETag.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 412
+            title: Precondition Failed
+            code: stale_version
+            detail: Fetch the latest appointment before making changes.
+    BodyTooLarge:
+      description: The 16 KiB limit includes whitespace.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 413
+            title: Request Entity Too Large
+            code: body_too_large
+            detail: Request body exceeds 16 KiB.
+    UnsupportedMedia:
+      description: Send UTF-8 JSON with Content-Type application/json and no Content-Encoding header.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 415
+            title: Unsupported Media Type
+            code: unsupported_media_type
+            detail: Send uncompressed application/json encoded as UTF-8.
+    InvalidDetails:
+      description: A required field is missing or invalid, or the date, start or local grid rule was violated.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 422
+            title: Unprocessable Entity
+            code: invalid_details
+            detail: Check the vehicle, dealership, service, date and scheduling rules.
+    TagRequired:
+      description: The If-Match header was omitted.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 428
+            title: Precondition Required
+            code: if_match_required
+            detail: Supply the current appointment ETag in If-Match.
+    InternalError:
+      description: Unexpected server failure. Use X-Request-ID to locate the request in the server log.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 500
+            title: Internal Server Error
+            code: internal_error
+            detail: The request could not be completed.
+    Unavailable:
+      description: The diary is temporarily unavailable. Retain the original key and intent when retrying a booking.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            status: 503
+            title: Service Unavailable
+            code: service_unavailable
+            detail: The diary is temporarily unavailable. Retry later.
+  examples:
+    InvalidJSON:
+      value:
+        status: 400
+        title: Bad Request
+        code: invalid_json
+        detail: Send one JSON object with only the expected string fields, each specified once.
+    InvalidTag:
+      value:
+        status: 400
+        title: Bad Request
+        code: invalid_if_match
+        detail: If-Match must contain one strong appointment ETag, for example "1".
+    SlotUnavailable:
+      value:
+        status: 409
+        title: Conflict
+        code: slot_unavailable
+        detail: The vehicle or workshop is no longer available for this time.
+    NotChangeable:
+      value:
+        status: 409
+        title: Conflict
+        code: not_changeable
+        detail: A cancelled or started appointment cannot be changed.
+  schemas:
+    Identifier:
+      type: string
+      minLength: 1
+      pattern: '\S'
+      description: Nonblank opaque ID. Use the exact value returned by the API.
+    Dealership:
+      type: object
+      required: [id, name, time_zone]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        name: { type: string }
+        time_zone: { type: string, description: IANA time zone for dates and working hours. }
+    Service:
+      type: object
+      required: [id, name, duration_minutes]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        name: { type: string }
+        duration_minutes: { type: integer, minimum: 1, description: Elapsed minutes of workshop time. }
+    Vehicle:
+      type: object
+      required: [id, make, model, registration]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        make: { type: string }
+        model: { type: string }
+        registration: { type: string }
+    RequestedStart:
+      type: string
+      format: date-time
+      pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00(\.0+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$'
+      description: |
+        Future RFC 3339 instant with `Z` or a numeric offset and zero seconds, including any fraction.
+        The dealership's local minute must be 00, 15, 30 or 45. The last permitted local date is today plus 90 days.
+    UTCInstant:
+      type: string
+      format: date-time
+      pattern: 'Z$'
+      description: RFC 3339 instant in UTC.
+    Slot:
+      type: object
+      description: Planned workshop interval, not an arrival time or a promise of collection. The end is exclusive.
+      required: [starts_at, ends_at]
+      properties:
+        starts_at: { $ref: '#/components/schemas/UTCInstant' }
+        ends_at: { $ref: '#/components/schemas/UTCInstant' }
+    Booking:
+      type: object
+      additionalProperties: false
+      required: [vehicle_id, dealership_id, service_id, starts_at]
+      properties:
+        vehicle_id: { $ref: '#/components/schemas/Identifier' }
+        dealership_id: { $ref: '#/components/schemas/Identifier' }
+        service_id: { $ref: '#/components/schemas/Identifier' }
+        starts_at: { $ref: '#/components/schemas/RequestedStart' }
+    VersionTag:
+      type: string
+      pattern: '^"[1-9][0-9]*"$'
+      examples: ['"1"', '"2"']
+    Appointment:
+      type: object
+      required: [id, customer_id, vehicle_id, dealership_id, service_id, technician_id, bay_id, status, starts_at, ends_at, version]
+      properties:
+        id: { type: string, format: uuid }
+        customer_id: { $ref: '#/components/schemas/Identifier' }
+        vehicle_id: { $ref: '#/components/schemas/Identifier' }
+        dealership_id: { $ref: '#/components/schemas/Identifier' }
+        service_id: { $ref: '#/components/schemas/Identifier' }
+        technician_id: { $ref: '#/components/schemas/Identifier' }
+        bay_id: { $ref: '#/components/schemas/Identifier' }
+        status: { type: string, enum: [confirmed, cancelled] }
+        starts_at: { $ref: '#/components/schemas/UTCInstant' }
+        ends_at: { $ref: '#/components/schemas/UTCInstant' }
+        version:
+          type: integer
+          minimum: 1
+          description: Starts at 1. A changed start or cancellation increments the version once.
+      examples:
+        - id: 74f02cb2-a247-48d7-88bc-7a63cd8194e6
+          customer_id: alex
+          vehicle_id: alex-ev
+          dealership_id: riverside
+          service_id: ev-check
+          technician_id: riverside-jay
+          bay_id: riverside-2
+          status: confirmed
+          starts_at: '{{.}}T08:30:00Z'
+          ends_at: '{{.}}T10:00:00Z'
+          version: 1
+    Problem:
+      type: object
+      required: [status, title, code, detail]
+      properties:
+        status: { type: integer, minimum: 400, maximum: 599 }
+        title: { type: string, description: HTTP status text. }
+        code:
+          type: string
+          description: Branch on this code rather than parsing the human-readable detail.
+          enum:
+            - invalid_query
+            - invalid_idempotency_key
+            - invalid_json
+            - invalid_if_match
+            - unexpected_body
+            - unauthorized
+            - not_found
+            - method_not_allowed
+            - request_timeout
+            - slot_unavailable
+            - idempotency_key_reused
+            - not_changeable
+            - stale_version
+            - body_too_large
+            - unsupported_media_type
+            - invalid_details
+            - if_match_required
+            - internal_error
+            - service_unavailable
+        detail: { type: string }
