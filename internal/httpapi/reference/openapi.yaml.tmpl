@@ -7,10 +7,11 @@ info:
     Use only the fictional demo identities. Changes persist; notification emails go to local Mailpit.
 
     1. **Find a time.** Check availability for Alex's `alex-ev` at `riverside` on `{{.}}`.
-       The example books a 90-minute `ev-check` at **08:30 UTC**. If it's taken, copy another `starts_at` from the results and use a fresh key.
-    2. **Book and retry.** Send the POST twice with the same body and `Idempotency-Key`.
+       The example books a 90-minute `ev-check` at **08:30 UTC**. If it's taken, copy another `starts_at` from the results.
+    2. **Book and retry.** Set a fresh `Idempotency-Key` for every new run, even after cancellation.
+       Send the POST once, then reuse that key only to retry the same booking with the original body.
        Expect `201` then `200` with the same appointment ID. Save the real `id` and `ETag`.
-    3. **Try a conflict.** Before moving the appointment, use `demo-sam` with `sam-ev` at the same time.
+    3. **Try a conflict.** Before moving the appointment, use `demo-sam` with `sam-ev` and a fresh key at the same time.
        Only one technician and one bay can do this check, so the second booking returns `409`.
     4. **Switch back to Alex.** Paste the returned ID into the path. PATCH with `If-Match: "1"`,
        then DELETE with the new ETag, normally `"2"`. Keep the double quotes. A stale tag returns `412`.
@@ -77,7 +78,7 @@ paths:
         - $ref: '#/components/parameters/IfNoneMatch'
       responses:
         '200':
-          description: Services ordered by ID. The dealership determines each duration, not the caller.
+          description: Services ordered by ID. The server uses each service's listed duration; callers cannot override it.
           headers:
             ETag: { $ref: '#/components/headers/CatalogueTag' }
             Cache-Control: { $ref: '#/components/headers/CatalogueCache' }

@@ -1,6 +1,6 @@
 # Workshop scheduling design
 
-[Run the service and demo](README.md) · [Booking decisions](#from-search-to-confirmation) · [Failure handling](#notifications-without-a-second-write) · [Observability](#observability)
+[Run the service and demo](README.md) · [Booking decisions](#from-search-to-confirmation) · [Failure handling](#booking-changes-and-mail-jobs-commit-together) · [Observability](#observability)
 
 **The promise is a planned workshop start.** A driver chooses a vehicle, a service, a dealership and an exact time. The end is an estimate based on elapsed service minutes, not a promised collection time. Reception appointments, parts, courtesy cars and work already under way are outside this diary.
 
@@ -35,7 +35,7 @@ A customer-scoped key identifies the **original request**, not the current slot.
 
 For an existing appointment, the version answers a different question: *am I editing what I last saw?* A move or cancellation requires the current quoted ETag and a future confirmed start. A stale writer must reread. The move excludes only itself from occupancy checks, so shifting a job by 15 minutes can work even when it overlaps its old interval. A failed move preserves the original reservation. The same start changes nothing. Cancellation retains the record but releases capacity. Neither a replay nor a no-op produces new mail.
 
-## Notifications without a second write
+## Booking changes and mail jobs commit together
 
 Sending mail before commit risks announcing a rolled-back booking. Sending it immediately after commit risks losing it on a crash. A [transactional outbox](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) closes that gap without a separate broker or a second system to keep consistent. One local consumer needs durability and retry, not fan-out. The cost is polling and additional database writes.
 
@@ -46,6 +46,7 @@ Delivery attempts are at least once, not exactly once. [Lost SMTP acknowledgemen
 ## Capacity and limits
 
 - **Cache selectively.** [Catalog revalidation](internal/httpapi/response.go) saves response bytes on a match, not the database read. Private records and availability use `no-store`. Caching slots would require invalidation across appointments, shifts, closures and dealers for the same vehicle, without removing the need for a transactional recheck.
+- **Return the full history.** The local demo keeps appointment history unpaginated so drivers can see past and cancelled bookings in one request. Response size grows with each driver's history.
 - **Keep contention local.** Independent resource lookups avoid enumerating every pair. Different customers at different branches can write concurrently. A busy dealership serializes even unrelated writes; additional API processes would not remove that bottleneck. Measure lock waits before considering finer-grained coordination. The single database remains a point of failure; no throughput or high-availability guarantee is assumed.
 - **Keep one inventory owner.** Another branch with the same rules needs catalog, resource and calendar data. If an external dealer management system also accepted reservations, asynchronous copying could double-book. That would require an authoritative reservation operation and reconciliation for ambiguous outcomes. This demo has no such integration or production identity provider.
 

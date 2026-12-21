@@ -41,7 +41,7 @@ make build    # bin/scheduler
 make test     # fast tests without Docker
 ```
 
-For the same checks as [CI](.github/workflows/verify.yml), also use a local Docker daemon and a Unix environment with [Go race detector support](https://go.dev/doc/articles/race_detector#Requirements), cgo enabled and a C compiler:
+For the Go and PostgreSQL checks in [CI](.github/workflows/verify.yml), also use a local Docker daemon and a Unix environment with [Go race detector support](https://go.dev/doc/articles/race_detector#Requirements), cgo enabled and a C compiler:
 
 ```sh
 make verify
@@ -49,10 +49,20 @@ make verify
 
 This [target](Makefile) includes vet, build, unit tests and `make integration`. The [integration runner](scripts/integration.sh) creates a disposable PostgreSQL instance on a random loopback port, separate from the Compose diary. The demo need not be running.
 
+**Optional mail recovery check.** CI runs this after `make verify`. To run it from the repository root, use Docker Compose v2, a Unix shell, jq 1.6+ and curl. Stop the demo first so ports 8080 and 8025 are free.
+
+```sh
+sh scripts/check-mail.sh
+```
+
+The [script](scripts/check-mail.sh) starts the API without Mailpit in a dedicated disposable Compose project. It books once, checks that the mail job was deferred, restarts the API and starts Mailpit. It verifies receipt without resubmitting the booking, then removes the project and its data.
+
 ## AI Collaboration Narrative
 
-The brief set the boundaries: Go, a persistent backend and a realistic booking lifecycle. AI assistance covered research, implementation and test design. Independent reviews challenged the proposed rules with specific failures rather than judging the generated code by how plausible it looked. The [design notes](SYSTEM_DESIGN.md#genai-in-the-design-phase) explain how that changed the architecture.
+I chose Scenario A and a Go REST backend; the assessment did not prescribe that stack. I asked AI to research real dealership workflows, model booking through rescheduling and cancellation, and make the API usable in Scalar. I challenged whether we needed a separate message queue or shared cache. The [design notes](SYSTEM_DESIGN.md#genai-in-the-design-phase) explain why we kept a PostgreSQL outbox and catalog revalidation instead.
 
 One review question was what happens if the client loses the creation response, then retries after a move. Comparing against the current start would reject a legitimate retry. The revised design keeps the original intent but returns the latest appointment. The [rule tests](internal/scheduler/rules_test.go) distinguish that retry from a different request, including two instants with the same wall-clock time.
 
-The verification strategy separates three risks. The [HTTP tests](internal/httpapi/response_test.go) check what callers and logs can see. The [integration suite](integration/) exercises competing reservations and transaction rollback against real PostgreSQL; Go's race detector alone cannot establish database correctness. The [worker test](internal/notify/worker_integration_test.go) forces a lease to expire so a late acknowledgement cannot overwrite a newer attempt. The live demo adds a client-side check against the assembled stack.
+AI also helped implement the API and design tests. The [HTTP tests](internal/httpapi/response_test.go) check what callers and logs can see. The [worker test](internal/notify/worker_integration_test.go) forces a lease to expire so a late acknowledgement cannot overwrite a newer attempt.
+
+The [PostgreSQL integration tests](integration/) checked two properties Go's race detector cannot establish. When drivers raced for the last eligible EV slot, only one booking succeeded. Forcing the outbox insert to fail rolled back the booking, so no reservation survived without its mail job. By contrast, a [mail outage](scripts/check-mail.sh) delayed only delivery: the booking succeeded and Mailpit received the deferred notice after recovery without a second request.
